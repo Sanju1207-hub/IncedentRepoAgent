@@ -40,7 +40,7 @@ export default function TriagePanel({ decision, forensics, scenario }) {
               style={{ width: `${decision ? score : 0}%` }}
             />
           </div>
-          <p className="mt-1.5 text-[10px] text-label">Agent assessment</p>
+          <p className="mt-1.5 text-[10px] text-label">Impact score</p>
         </div>
 
         <div className={`rounded-md border p-3 ${rollback ? "border-amber-900/70 bg-amber-950/20" : "border-zinc-800 bg-[#0A0A0B]"}`}>

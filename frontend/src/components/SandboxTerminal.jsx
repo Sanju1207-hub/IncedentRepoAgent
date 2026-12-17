@@ -17,7 +17,7 @@ function RunPanel({ title, run, tone }) {
           {run && <span className="text-label">{run.duration_ms.toFixed(2)} ms</span>}
         </div>
       </div>
-      <pre className={`max-h-80 min-h-48 overflow-auto p-3 font-mono text-[10px] leading-[1.65] ${tone === "red" ? "text-zinc-400" : "text-zinc-300"}`}>
+      <pre className={`max-h-80 min-h-48 overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-[10px] leading-[1.65] ${tone === "red" ? "text-zinc-400" : "text-zinc-300"}`}>
         {output}
       </pre>
     </section>
@@ -26,7 +26,7 @@ function RunPanel({ title, run, tone }) {
 
 export default function SandboxTerminal({ before, after }) {
   return (
-    <div className="grid gap-3 xl:grid-cols-2">
+    <div className="grid gap-3">
       <RunPanel title="Before" run={before} tone="red" />
       <RunPanel title="After" run={after} tone="green" />
     </div>

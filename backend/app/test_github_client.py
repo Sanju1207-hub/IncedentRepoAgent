@@ -7,6 +7,32 @@ from app.github_client import GitHubClientError
 from app.models import TriageDecision, VerificationResult, VerificationRun
 
 
+def test_read_latest_commit_limits_changed_files_to_service_code(monkeypatch, tmp_path) -> None:
+    service_files = [f"backend/app/service_{index}.py" for index in range(10)]
+    changed_paths = service_files + [
+        ".impeccable/surfaces/frontend.md",
+        "frontend/src/App.jsx",
+        "backend/app/fixture.json",
+    ]
+
+    def fake_run(command, **kwargs):
+        if command[1] == "rev-parse":
+            return SimpleNamespace(returncode=0, stdout="head\n", stderr="")
+        if command[1] == "log":
+            return SimpleNamespace(
+                returncode=0,
+                stdout=f"{'a' * 40}\x00author\x002026-12-17T00:00:00+00:00\n",
+                stderr="",
+            )
+        return SimpleNamespace(returncode=0, stdout="\n".join(changed_paths), stderr="")
+
+    monkeypatch.setattr(github_client.subprocess, "run", fake_run)
+
+    commit = github_client.read_latest_commit("hotfix", tmp_path)
+
+    assert commit.changed_files == service_files[:8] + ["+2 more"]
+
+
 def test_approval_rejects_remote_changes_before_creating_a_branch(monkeypatch) -> None:
     repository = SimpleNamespace(default_branch="main")
     repository.get_branch = lambda branch: SimpleNamespace(commit=SimpleNamespace(sha="base-sha"))

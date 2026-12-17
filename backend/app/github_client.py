@@ -92,11 +92,19 @@ def read_latest_commit(scenario: Scenario, project_root: Path = PROJECT_ROOT) ->
     )
     if changed_files_result.returncode != 0:
         raise GitHubClientError(f"Git could not read files from {sha}: {changed_files_result.stderr.strip()}")
+    changed_files = [
+        path
+        for path in changed_files_result.stdout.splitlines()
+        if path.startswith("backend/app/") and path.endswith(".py")
+    ]
+    visible_changed_files = changed_files[:8]
+    if len(changed_files) > 8:
+        visible_changed_files.append(f"+{len(changed_files) - 8} more")
     return LocalCommit(
         sha=sha[:7],
         author=author,
         authored_at=authored_at,
-        changed_files=[path for path in changed_files_result.stdout.splitlines() if path],
+        changed_files=visible_changed_files,
         evidence=f"Matched the {scenario} fault pattern in local Git history.",
     )
 

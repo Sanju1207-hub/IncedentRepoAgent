@@ -172,7 +172,14 @@ export default function App() {
 
   return (
     <div className="flex min-h-screen flex-col bg-[#0A0A0B] text-zinc-100">
-      <Toaster theme="dark" position="top-right" richColors={false} closeButton={false} />
+      <Toaster
+        theme="dark"
+        position="bottom-left"
+        offset={{ bottom: "72px", left: "16px" }}
+        mobileOffset={{ bottom: "88px", left: "16px" }}
+        richColors={false}
+        closeButton={false}
+      />
       <a
         href="#main-content"
         className="sr-only z-50 rounded bg-zinc-100 px-3 py-2 text-sm text-zinc-950 focus:not-sr-only focus:fixed focus:left-3 focus:top-3"
@@ -238,7 +245,10 @@ export default function App() {
             </Tabs.List>
 
             <div className="min-h-[360px] p-4 md:min-h-[480px]">
-              <Tabs.Content value="root-cause" className="outline-none">
+              <Tabs.Content
+                value="root-cause"
+                className="max-h-[calc(100vh-13rem)] overflow-y-auto outline-none"
+              >
                 {decision ? (
                   <div className="mx-auto flex max-w-2xl flex-col gap-5 py-1">
                     <div className="flex flex-wrap items-center justify-between gap-2">
