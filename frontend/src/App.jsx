@@ -11,8 +11,10 @@ import SandboxTerminal from "./components/SandboxTerminal.jsx";
 import TopBar from "./components/TopBar.jsx";
 import TriagePanel from "./components/TriagePanel.jsx";
 
+const API_BASE_URL = (import.meta.env.VITE_API_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+
 async function requestJson(url, options) {
-  const response = await fetch(url, options);
+  const response = await fetch(`${API_BASE_URL}${url}`, options);
   const data = await response.json();
   if (!response.ok) {
     const message = typeof data.detail === "string" ? data.detail : "The request could not be completed.";
@@ -81,7 +83,7 @@ export default function App() {
       clearIncident();
       setIncidentId(incident.incident_id);
       setRunning(true);
-      const stream = new EventSource(`/api/incidents/${incident.incident_id}/stream`);
+      const stream = new EventSource(`${API_BASE_URL}/api/incidents/${incident.incident_id}/stream`);
       streamRef.current = stream;
       stream.onmessage = (message) => {
         const event = JSON.parse(message.data);

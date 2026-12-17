@@ -32,6 +32,8 @@ npm run dev -- --host 127.0.0.1
 
 Open `http://localhost:5173`.
 
+For deployment, set the frontend `VITE_API_URL` environment variable to the backend API origin.
+
 Local analysis works without credentials. Add `GEMINI_API_KEY` to `backend/.env` and enable Gemini in the header to use Gemini 2.5 Flash. A Gemini request without a key returns an error that points to that file.
 
 Without both `GITHUB_TOKEN` and `GITHUB_REPO`, approval saves the verified patch under `incidents/` and does not contact GitHub. With both configured, approval creates a branch and pull request. Patchline never merges a pull request.
