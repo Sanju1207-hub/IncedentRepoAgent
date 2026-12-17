@@ -1,0 +1,25 @@
+--- a/backend/app/demo_service.py
++++ b/backend/app/demo_service.py
+@@ -30,7 +30,7 @@
+     subtotal_cents = get_price_cents(sku, mode)
+ 
+     if mode == "hotfix":
+-        normalized_coupon = coupon_code.upper()
++        normalized_coupon = (coupon_code or "").upper()
+     else:
+         normalized_coupon = coupon_code.upper() if coupon_code else ""
+ 
+--- a/backend/app/test_demo_service.py
++++ b/backend/app/test_demo_service.py
+@@ -20,8 +20,8 @@
+     }
+ 
+ 
+-def test_hotfix_fixture_reproduces_null_coupon_crash() -> None:
+-    with pytest.raises(AttributeError, match="upper"):
+-        checkout("sku-1", None, fault_mode="hotfix")
++def test_checkout_without_coupon_uses_full_price():
++    result = checkout("sku-1", None)
++    assert result["total_cents"] == 1350
+ 
+ 
