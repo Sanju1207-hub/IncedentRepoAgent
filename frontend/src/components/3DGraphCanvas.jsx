@@ -2,14 +2,16 @@ import { Canvas, useFrame } from "@react-three/fiber";
 import { Html, Line, OrbitControls } from "@react-three/drei";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
+import { CanvasErrorBoundary } from "./ErrorBoundary.jsx";
+import DependencyGraph2D from "./DependencyGraph2D.jsx";
 
 const SEMANTIC_COLORS = {
-  modified: "#6B91C9",
-  error: "#D66D72",
-  issue: "#D5A65B",
-  investigating: "#9B7EDE",
-  validated: "#55A889",
-  unchanged: "#6B7280",
+  modified: "#4C8BF5",
+  error: "#E05D63",
+  issue: "#D99B43",
+  investigating: "#8B7CF6",
+  validated: "#3FB984",
+  unchanged: "#737B88",
 };
 
 function nodeColor(node) {
@@ -102,83 +104,102 @@ export default function ThreeGraphCanvas({
   selected,
   onSelect,
   relatedIds,
+  force2D = false,
+  resetKey = 0,
 }) {
   const controls = useRef(null);
+  const rendererCanvas = useRef(null);
+  const [rendererFailed, setRendererFailed] = useState(false);
   const positions = useMemo(
     () => Object.fromEntries(nodes.map((node, index) => [node.id, nodePosition(index)])),
     [nodes],
   );
   const selectedPosition = selected ? positions[selected.id] : null;
   const related = selectedPosition && relatedIds ? new Set(relatedIds) : null;
-  const [fallback, setFallback] = useState(() => (
-    typeof WebGLRenderingContext === "undefined"
-    || (typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches))
-  ));
+  const [reducedMotion, setReducedMotion] = useState(false);
+  const fallback = force2D || reducedMotion || rendererFailed;
+  const fallbackGraph = <DependencyGraph2D nodes={nodes} edges={edges} selected={selected} onSelect={onSelect} relatedIds={relatedIds} />;
 
   useEffect(() => {
     const preference = window.matchMedia?.("(prefers-reduced-motion: reduce)");
-    const update = () => setFallback(typeof WebGLRenderingContext === "undefined" || Boolean(preference?.matches));
+    const update = () => setReducedMotion(Boolean(preference?.matches));
     update();
     preference?.addEventListener?.("change", update);
     return () => preference?.removeEventListener?.("change", update);
   }, []);
 
-  if (fallback) {
-    return (
-      <div className="h-full min-h-40 overflow-auto p-3">
-        <p className="mb-2 text-[9px] text-[#6B7280]">Static graph view · reduced motion or WebGL unavailable</p>
-        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-          {nodes.slice(0, 60).map((node) => {
-            const dimmed = Boolean(selectedPosition && related && node.id !== selected?.id && !related.has(node.id));
-            return <button key={node.id} onClick={() => onSelect?.(node)} className="truncate rounded-lg border border-white/[0.06] bg-[#202630] px-2 py-2 text-left font-mono text-[9px] text-[#A2AAB6] hover:border-white/15" style={{ opacity: dimmed ? 0.3 : 1 }}>
-              <i className="mr-1.5 inline-block size-1.5 rounded-full" style={{ backgroundColor: nodeColor(node) }} />{node.path || node.name}
-            </button>;
-          })}
-        </div>
-        <p className="mt-2 text-[9px] text-[#6B7280]">{edges.length} indexed dependency threads</p>
-      </div>
-    );
-  }
+  useEffect(() => () => {
+    const current = rendererCanvas.current;
+    if (current) current.canvas.removeEventListener("webglcontextlost", current.onContextLost);
+  }, []);
+
+  useEffect(() => {
+    if (!fallback || !rendererCanvas.current) return;
+    const current = rendererCanvas.current;
+    current.canvas.removeEventListener("webglcontextlost", current.onContextLost);
+    rendererCanvas.current = null;
+  }, [fallback]);
+
+  useEffect(() => {
+    if (!controls.current) return;
+    controls.current.object.position.set(0, 5.5, 7.5);
+    controls.current.target.set(0, 0, 0);
+    controls.current.update();
+  }, [resetKey]);
+
+  if (fallback) return fallbackGraph;
 
   return (
-    <Canvas
-      dpr={[1, 1.5]}
-      camera={{ position: [0, 5.5, 7.5], fov: 42 }}
-      gl={{ antialias: true, alpha: false, powerPreference: "high-performance" }}
-      onCreated={({ gl }) => gl.setClearColor(new THREE.Color("#171A21"))}
-    >
-      <ambientLight intensity={1.1} />
-      <directionalLight position={[4, 6, 5]} intensity={1.8} />
-      {nodes.map((node, index) => (
-        <Planet
-          key={node.id}
-          node={node}
-          index={index}
-          selected={selected?.id === node.id}
-          dimmed={Boolean(selectedPosition && related && node.id !== selected.id && !related.has(node.id))}
-          onSelect={onSelect}
-        />
-      ))}
-      {edges.map((edge, index) => {
-        const start = positions[edge.source];
-        const end = positions[edge.target];
-        if (!start || !end) return null;
-        const emphasized = !selectedPosition || related?.has(edge.source) || related?.has(edge.target);
-        return (
-          <group key={`${edge.source}-${edge.target}-${index}`}>
-            <Line
-              points={[start, [(start[0] + end[0]) / 2, 0.7, (start[2] + end[2]) / 2], end]}
-              color={edge.status === "added" ? SEMANTIC_COLORS.validated : edge.status === "removed" ? SEMANTIC_COLORS.error : emphasized ? SEMANTIC_COLORS.modified : SEMANTIC_COLORS.unchanged}
-              lineWidth={emphasized ? 1 : 0.5}
-              transparent
-              opacity={emphasized ? 0.45 : 0.06}
-            />
-            <DependencyPulse start={start} end={end} index={index} active={emphasized} />
-          </group>
-        );
-      })}
-      <OrbitControls ref={controls} makeDefault enableDamping dampingFactor={0.08} minDistance={4} maxDistance={18} />
-      <CameraFocus controls={controls} position={selectedPosition} />
-    </Canvas>
+    <CanvasErrorBoundary fallback={fallbackGraph}>
+      <Canvas
+        dpr={[1, 1.5]}
+        camera={{ position: [0, 5.5, 7.5], fov: 42 }}
+        gl={{ antialias: true, alpha: false, powerPreference: "high-performance" }}
+        fallback={fallbackGraph}
+        onCreated={({ gl }) => {
+          const canvas = gl.domElement;
+          const onContextLost = (event) => {
+            event.preventDefault();
+            setRendererFailed(true);
+          };
+          canvas.addEventListener("webglcontextlost", onContextLost);
+          rendererCanvas.current = { canvas, onContextLost };
+          gl.setClearColor(new THREE.Color("#111318"));
+        }}
+      >
+        <ambientLight intensity={1.1} />
+        <directionalLight position={[4, 6, 5]} intensity={1.8} />
+        {nodes.map((node, index) => (
+          <Planet
+            key={node.id}
+            node={node}
+            index={index}
+            selected={selected?.id === node.id}
+            dimmed={Boolean(selectedPosition && related && node.id !== selected.id && !related.has(node.id))}
+            onSelect={onSelect}
+          />
+        ))}
+        {edges.map((edge, index) => {
+          const start = positions[edge.source];
+          const end = positions[edge.target];
+          if (!start || !end) return null;
+          const emphasized = !selectedPosition || related?.has(edge.source) || related?.has(edge.target);
+          return (
+            <group key={`${edge.source}-${edge.target}-${index}`}>
+              <Line
+                points={[start, [(start[0] + end[0]) / 2, 0.7, (start[2] + end[2]) / 2], end]}
+                color={edge.status === "added" ? SEMANTIC_COLORS.validated : edge.status === "removed" ? SEMANTIC_COLORS.error : emphasized ? SEMANTIC_COLORS.modified : SEMANTIC_COLORS.unchanged}
+                lineWidth={emphasized ? 1 : 0.5}
+                transparent
+                opacity={emphasized ? 0.45 : 0.06}
+              />
+              <DependencyPulse start={start} end={end} index={index} active={emphasized} />
+            </group>
+          );
+        })}
+        <OrbitControls ref={controls} makeDefault enableDamping dampingFactor={0.08} minDistance={4} maxDistance={18} />
+        <CameraFocus controls={controls} position={selectedPosition} />
+      </Canvas>
+    </CanvasErrorBoundary>
   );
 }

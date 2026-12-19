@@ -82,3 +82,9 @@ class RepositoryScanRequest(BaseModel):
 class CodeValidationRequest(BaseModel):
     path: str = Field(min_length=1, max_length=500)
     content: str = Field(max_length=500_000)
+
+
+class GitHubScanRequest(BaseModel):
+    repo_url: str = Field(min_length=1, max_length=500)
+    branch: str = Field(default="", max_length=200)
+    token: str | None = Field(default=None, max_length=500)

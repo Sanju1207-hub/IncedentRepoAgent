@@ -1,10 +1,14 @@
+import asyncio
 import ast
+import base64
 import json
 import os
+import posixpath
 import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, urlparse
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -19,6 +23,7 @@ from app.sentinel_models import (
     CodeValidationRequest,
     IncidentAction,
     IncidentLifecycleResponse,
+    GitHubScanRequest,
     LogAnalysisRequest,
     MemorySearchRequest,
 )
@@ -672,6 +677,314 @@ async def advance_action(
 @router.get("/api/codebase/project-graph")
 async def project_graph() -> dict[str, Any]:
     return _project_graph()
+
+
+def _github_repository(value: str) -> tuple[str, str, str]:
+    repo_url = value.strip()
+    if "://" in repo_url:
+        parsed = urlparse(repo_url)
+        try:
+            port = parsed.port
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail="Enter an HTTPS GitHub repository URL or owner/repository.") from error
+        if (
+            parsed.scheme.lower() != "https"
+            or parsed.hostname is None
+            or parsed.hostname.lower() != "github.com"
+            or parsed.username
+            or parsed.password
+            or port not in (None, 443)
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise HTTPException(status_code=400, detail="Enter an HTTPS GitHub repository URL or owner/repository.")
+        path = parsed.path.strip("/")
+    else:
+        path = repo_url.strip("/")
+
+    if path.lower().endswith(".git"):
+        path = path[:-4]
+    parts = path.split("/")
+    if len(parts) != 2:
+        raise HTTPException(status_code=400, detail="Use exactly owner/repository; local paths and subpaths are not allowed.")
+    owner, repository = parts
+    if (
+        not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})", owner)
+        or not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", repository)
+        or repository in {".", ".."}
+        or ".." in repository
+    ):
+        raise HTTPException(status_code=400, detail="The GitHub owner or repository name is invalid.")
+    slug = f"{owner}/{repository}"
+    return owner, repository, f"https://github.com/{slug}"
+
+
+def _github_json(response: httpx.Response) -> dict[str, Any]:
+    if not response.is_success:
+        detail = "GitHub request failed."
+        try:
+            data = response.json()
+            if isinstance(data, dict) and isinstance(data.get("message"), str):
+                detail = data["message"]
+        except ValueError:
+            pass
+        if response.status_code == 404:
+            raise HTTPException(status_code=404, detail="Repository not found or private — add a read-only token.")
+        if response.status_code == 403 and (
+            response.headers.get("x-ratelimit-remaining") == "0" or "rate limit" in detail.lower()
+        ):
+            raise HTTPException(status_code=429, detail="GitHub API rate limit reached. Add a read-only token or try later.")
+        if response.status_code in {401, 403}:
+            raise HTTPException(status_code=response.status_code, detail="GitHub rejected access. Check the repository and read-only token.")
+        raise HTTPException(status_code=502, detail=f"GitHub request failed (HTTP {response.status_code}): {detail}")
+    try:
+        data = response.json()
+    except ValueError as error:
+        raise HTTPException(status_code=502, detail="GitHub returned invalid JSON.") from error
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=502, detail="GitHub returned an unexpected response.")
+    return data
+
+
+async def _github_get(client: httpx.AsyncClient, url: str, **kwargs: Any) -> httpx.Response:
+    try:
+        return await client.get(url, **kwargs)
+    except httpx.TimeoutException as error:
+        raise HTTPException(status_code=504, detail="GitHub request timed out. Try again or use the browser fallback.") from error
+    except httpx.RequestError as error:
+        raise HTTPException(status_code=502, detail="GitHub could not be reached. Try the browser fallback.") from error
+
+
+def _repository_symbols_and_imports(path: str, content: str) -> tuple[list[dict[str, Any]], list[str], str | None]:
+    symbols: list[dict[str, Any]] = []
+    imports: list[str] = []
+    syntax_error: str | None = None
+    if path.endswith(".py"):
+        try:
+            tree = ast.parse(content)
+        except SyntaxError as error:
+            syntax_error = f"{error.msg} (line {error.lineno})"
+            return symbols, imports, syntax_error
+        for item in ast.walk(tree):
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                symbols.append({
+                    "name": item.name,
+                    "kind": "class" if isinstance(item, ast.ClassDef) else "function",
+                    "file": path,
+                    "line": item.lineno,
+                })
+            elif isinstance(item, ast.Import):
+                imports.extend(alias.name for alias in item.names)
+            elif isinstance(item, ast.ImportFrom):
+                if item.level:
+                    parent = path.split("/")[:-1]
+                    for _ in range(max(0, item.level - 1)):
+                        if parent:
+                            parent.pop()
+                    module = (item.module or "").replace(".", "/")
+                    imports.append(posixpath.normpath(posixpath.join("/".join(parent), module)).lstrip("./"))
+                elif item.module:
+                    imports.append(item.module)
+    else:
+        for match in re.finditer(
+            r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function|class)\s+([A-Za-z_$][\w$]*)"
+            r"|^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*"
+            r"(?:async\s*)?(?:function\b|\([^;\n]*=>|[A-Za-z_$][\w$]*\s*=>)",
+            content,
+            re.MULTILINE,
+        ):
+            name = match.group(1) or match.group(2)
+            symbols.append({
+                "name": name,
+                "kind": "class" if re.search(r"\bclass\b", match.group(0)) else "function",
+                "file": path,
+                "line": content.count("\n", 0, match.start()) + 1,
+            })
+        import_patterns = (
+            r"\b(?:import|export)\s+(?:[^;\n]*?\s+from\s+)?['\"]([^'\"]+)['\"]",
+            r"\bimport\s*\(\s*['\"]([^'\"]+)['\"]\s*\)",
+        )
+        for pattern in import_patterns:
+            imports.extend(re.findall(pattern, content))
+    return symbols, list(dict.fromkeys(imports)), syntax_error
+
+
+def _resolve_repository_import(source: str, imported: str, known_paths: set[str]) -> str | None:
+    if imported.startswith("."):
+        base = posixpath.normpath(posixpath.join(posixpath.dirname(source), imported))
+    elif "/" in imported:
+        base = posixpath.normpath(imported)
+    elif source.endswith(".py"):
+        base = imported.replace(".", "/")
+    else:
+        return None
+    candidates = [base]
+    for extension in (".py", ".js", ".jsx", ".ts", ".tsx"):
+        candidates.append(base + extension)
+    for extension in (".js", ".jsx", ".ts", ".tsx"):
+        candidates.append(posixpath.join(base, "index" + extension))
+    candidates.append(posixpath.join(base, "__init__.py"))
+    for candidate in candidates:
+        if candidate in known_paths:
+            return candidate
+    suffix_matches = [path for path in known_paths if any(path.endswith("/" + candidate) for candidate in candidates)]
+    return sorted(suffix_matches)[0] if suffix_matches else None
+
+
+@router.post("/codebase/scan")
+@router.post("/api/codebase/scan")
+async def scan_github_repository(request: GitHubScanRequest) -> dict[str, Any]:
+    owner, repository, canonical_url = _github_repository(request.repo_url)
+    api_base = f"https://api.github.com/repos/{quote(owner)}/{quote(repository)}"
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    token = (request.token or "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    async with httpx.AsyncClient(timeout=httpx.Timeout(18.0, connect=5.0), headers=headers) as client:
+        metadata_response = await _github_get(client, api_base)
+        metadata = _github_json(metadata_response)
+        branch = request.branch.strip() or str(metadata.get("default_branch") or "")
+        if not branch:
+            raise HTTPException(status_code=502, detail="GitHub did not report a default branch for this repository.")
+        tree_response = await _github_get(
+            client,
+            f"{api_base}/git/trees/{quote(branch, safe='')}?recursive=1",
+        )
+        tree = _github_json(tree_response)
+        source_entries = [
+            item for item in tree.get("tree", [])
+            if isinstance(item, dict)
+            and item.get("type") == "blob"
+            and isinstance(item.get("path"), str)
+            and Path(item["path"]).suffix.lower() in {".py", ".js", ".jsx", ".ts", ".tsx"}
+            and isinstance(item.get("size", 0), int)
+            and item.get("size", 0) <= 180_000
+        ]
+        entries = source_entries[:120]
+        if not entries:
+            raise HTTPException(status_code=422, detail="No supported Python, JavaScript, or TypeScript source files were found.")
+
+        semaphore = asyncio.Semaphore(8)
+        source_by_path: dict[str, str] = {}
+
+        async def fetch_source(entry: dict[str, Any]) -> None:
+            path = entry["path"]
+            branch_path = quote(branch, safe="/")
+            file_path = "/".join(quote(part, safe="") for part in path.split("/"))
+            raw_url = f"https://raw.githubusercontent.com/{owner}/{repository}/{branch_path}/{file_path}"
+            async with semaphore:
+                try:
+                    raw_response = await client.get(raw_url)
+                except httpx.RequestError:
+                    raw_response = None
+                if raw_response is not None and raw_response.is_success:
+                    source_by_path[path] = raw_response.text
+                    return
+                contents_response = await _github_get(
+                    client,
+                    f"{api_base}/contents/{file_path}",
+                    params={"ref": branch},
+                )
+                contents = _github_json(contents_response)
+                if contents.get("encoding") == "base64" and isinstance(contents.get("content"), str):
+                    try:
+                        source_by_path[path] = base64.b64decode(contents["content"]).decode("utf-8")
+                    except (ValueError, UnicodeDecodeError):
+                        return
+
+        await asyncio.gather(*(fetch_source(entry) for entry in entries))
+
+    if not source_by_path:
+        raise HTTPException(status_code=422, detail="GitHub returned no readable source files.")
+
+    files: list[dict[str, Any]] = []
+    symbols: list[dict[str, Any]] = []
+    imports_by_path: dict[str, list[str]] = {}
+    for path, content in source_by_path.items():
+        file_symbols, imports, syntax_error = _repository_symbols_and_imports(path, content)
+        symbols.extend(file_symbols)
+        imports_by_path[path] = imports
+        files.append({
+            "path": path,
+            "name": Path(path).name,
+            "loc": len(content.splitlines()),
+            "symbol_count": len(file_symbols),
+            "symbols": file_symbols,
+            "imports": imports,
+            "syntax_error": syntax_error,
+            "syntax_status": "error" if syntax_error else "checked" if path.endswith(".py") else "unverified",
+        })
+
+    known_paths = set(source_by_path)
+    edges: list[dict[str, str]] = []
+    for source_path, imports in imports_by_path.items():
+        for imported in imports:
+            target = _resolve_repository_import(source_path, imported, known_paths)
+            if target and target != source_path and not any(
+                edge["source"] == source_path and edge["target"] == target for edge in edges
+            ):
+                edges.append({"source": source_path, "target": target})
+
+    incoming: dict[str, list[str]] = {path: [] for path in known_paths}
+    outgoing: dict[str, list[str]] = {path: [] for path in known_paths}
+    for edge in edges:
+        outgoing[edge["source"]].append(edge["target"])
+        incoming[edge["target"]].append(edge["source"])
+
+    nodes: list[dict[str, Any]] = []
+    for item in files:
+        path = item["path"]
+        visited: set[str] = set()
+        pending = list(incoming[path])
+        while pending:
+            dependent = pending.pop()
+            if dependent in visited:
+                continue
+            visited.add(dependent)
+            pending.extend(incoming[dependent])
+        nodes.append({
+            **item,
+            "id": path,
+            "status": "error" if item["syntax_error"] else "unchanged",
+            "syntax_errors": 1 if item["syntax_error"] else 0,
+            "imported_by": sorted(incoming[path]),
+            "dependency_count": len(item["imports"]),
+            "dependent_count": len(incoming[path]),
+            "impact": min(100, max(1, round((len(visited) + 1) / max(len(files), 1) * 100))),
+            "weight": min(100, max(8, item["loc"])),
+        })
+
+    return {
+        "source": "github",
+        "repo_url": canonical_url,
+        "repo": f"{owner}/{repository}",
+        "branch": branch,
+        "filesMapped": len(nodes),
+        "truncated": bool(tree.get("truncated")) or len(source_entries) > len(entries),
+        "bugs": sum(node["syntax_errors"] for node in nodes),
+        "nodes": nodes,
+        "edges": edges,
+        "files": files,
+        "symbols": symbols,
+        "stats": {
+            "files": len(files),
+            "symbols": len(symbols),
+            "syntax_errors": sum(bool(item["syntax_error"]) for item in files),
+            "syntax_checked": sum(item["syntax_status"] == "checked" for item in files),
+            "syntax_unsupported": sum(item["syntax_status"] == "unverified" for item in files),
+        },
+        "issues": [],
+        "warning": (
+            "The scanner indexed the first 120 source files. Python files are AST-checked; "
+            "JavaScript and TypeScript syntax is indexed but not parser-validated."
+            if bool(tree.get("truncated")) or len(source_entries) > len(entries)
+            else "Python files are AST-checked; JavaScript and TypeScript syntax is indexed but not parser-validated."
+        ),
+    }
 
 
 @router.get("/api/codebase/search")

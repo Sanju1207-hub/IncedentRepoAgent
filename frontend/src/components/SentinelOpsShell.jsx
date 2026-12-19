@@ -5,8 +5,10 @@ import {
   LifeBuoy, Network, Plus, Search, X,
 } from "lucide-react";
 
-import ThreeGraphCanvas from "./LazyGraphCanvas.jsx";
 import SentinelDashboard from "./SentinelDashboard.jsx";
+import ArchitecturePanel from "./ArchitecturePanel.jsx";
+import RepositoryScannerBar from "./RepositoryScannerBar.jsx";
+import { fetchJson, normalizeGraph, normalizeHealth, normalizeOverview } from "../lib/api.js";
 
 const LegacyIncidentWorkspace = lazy(() => import("../LegacyIncidentWorkspace.jsx"));
 const InvestigationPanel = lazy(() => import("./InvestigationPanel.jsx"));
@@ -108,14 +110,8 @@ const FALLBACK_OVERVIEW = {
   graph: FALLBACK_GRAPH,
 };
 
-function messageFromBody(data, status) {
-  if (typeof data?.detail === "string") return data.detail;
-  if (typeof data?.message === "string") return data.message;
-  return `Request failed (HTTP ${status}).`;
-}
-
 function StatusIndicator({ label, status }) {
-  const tone = status === "online" || status === "configured" ? "bg-[#55A889]" : status === "reconnecting" ? "animate-pulse bg-[#D5A65B]" : "bg-[#6B7280]";
+  const tone = status === "online" || status === "configured" ? "bg-[#3FB984]" : status === "connecting" || status === "reconnecting" ? "animate-pulse bg-[#D99B43]" : "bg-[#737B88]";
   return <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[9px] text-[#A2AAB6]"><i className={`size-1.5 rounded-full ${tone}`} />{label} {status}</span>;
 }
 
@@ -142,9 +138,12 @@ function CommandPalette({ open, onClose, onNavigate, onDemo, onSearch }) {
 
 export default function SentinelOpsShell() {
   const [activeSection, setActiveSection] = useState("overview");
-  const [health, setHealth] = useState({ backend: { status: "reconnecting" }, hindsight: { status: "reconnecting" } });
+  const [health, setHealth] = useState({ backend: { status: "connecting" }, hindsight: { status: "connecting" } });
+  const [serviceMode, setServiceMode] = useState("connecting");
   const [overview, setOverview] = useState(FALLBACK_OVERVIEW);
   const [graph, setGraph] = useState(FALLBACK_GRAPH);
+  const [localGraph, setLocalGraph] = useState(FALLBACK_GRAPH);
+  const [repositoryContext, setRepositoryContext] = useState(null);
   const [selectedNode, setSelectedNode] = useState(null);
   const [nodeDrawerOpen, setNodeDrawerOpen] = useState(false);
   const [incident, setIncident] = useState(null);
@@ -156,62 +155,62 @@ export default function SentinelOpsShell() {
   const [demoBusy, setDemoBusy] = useState(false);
   const [nodeAnswer, setNodeAnswer] = useState("");
 
-  const apiRequest = useCallback(async (path, options) => {
-    let response;
-    try {
-      response = await fetch(`${API_ORIGIN}${path}`, options);
-    } catch (error) {
-      throw new Error(`Could not reach the API at ${API_ORIGIN || "/api"}. ${error.message}`);
-    }
-    const text = await response.text();
-    const contentType = response.headers.get("content-type") || "";
-    let data = {};
-    if (text && contentType.includes("application/json")) {
-      try {
-        data = JSON.parse(text);
-      } catch {
-        throw new Error("The API returned invalid JSON.");
-      }
-    } else if (text && !response.ok) {
-      throw new Error(`The API returned a non-JSON error page (HTTP ${response.status}).`);
-    }
-    if (!response.ok) throw new Error(messageFromBody(data, response.status));
-    if (text && !contentType.includes("application/json")) throw new Error("The API returned a non-JSON response.");
-    return data;
-  }, []);
+  const apiRequest = useCallback(
+    (path, options) => fetchJson(`${API_ORIGIN}${path}`, options),
+    [],
+  );
 
-  const refreshBackend = useCallback(async () => {
-    setHealth((current) => ({
-      backend: { status: "reconnecting" },
-      hindsight: { status: "reconnecting" },
-    }));
-    try {
-      const [nextHealth, nextOverview, nextGraph] = await Promise.all([
-        apiRequest("/api/sentinel/health"),
-        apiRequest("/api/overview"),
-        apiRequest("/api/codebase/project-graph"),
-      ]);
-      setHealth(nextHealth);
-      setOverview(nextOverview);
-      setGraph(nextGraph);
-      setConnectionMessage(
-        nextHealth.hindsight?.status === "demo"
-          ? "Hindsight is not configured. Synthetic memory is available; demo incidents are never written to production memory."
-          : nextHealth.hindsight?.status === "unavailable"
-            ? "Hindsight is unreachable. Memory search will use isolated synthetic demo records."
-            : "",
-      );
-    } catch (error) {
-      setHealth({ backend: { status: "offline" }, hindsight: { status: "demo" } });
-      setOverview(FALLBACK_OVERVIEW);
-      setGraph(FALLBACK_GRAPH);
-      setConnectionMessage(`Backend unavailable. Interactive demo data is active; reconnecting automatically. ${error.message}`);
+  const refreshBackend = useCallback(async (showConnecting = false) => {
+    if (showConnecting) {
+      setServiceMode("connecting");
+      setHealth({ backend: { status: "connecting" }, hindsight: { status: "connecting" } });
     }
+    const [healthResult, overviewResult, graphResult] = await Promise.allSettled([
+      apiRequest("/api/sentinel/health"),
+      apiRequest("/api/overview"),
+      apiRequest("/api/codebase/project-graph"),
+    ]);
+
+    const nextGraph = graphResult.status === "fulfilled"
+      ? normalizeGraph(graphResult.value, FALLBACK_GRAPH)
+      : FALLBACK_GRAPH;
+    const nextHealth = healthResult.status === "fulfilled"
+      ? normalizeHealth(healthResult.value, { backend: { status: "local-demo" }, hindsight: { status: "demo" } })
+      : { backend: { status: "local-demo" }, hindsight: { status: "demo" } };
+    const nextOverview = overviewResult.status === "fulfilled"
+      ? normalizeOverview(overviewResult.value, FALLBACK_OVERVIEW, nextGraph)
+      : normalizeOverview(null, FALLBACK_OVERVIEW, nextGraph);
+    const failedRequests = [healthResult, overviewResult, graphResult]
+      .filter((result) => result.status === "rejected")
+      .map((result) => result.reason?.message || "A service did not return usable data.");
+    const hindsightFallback = ["demo", "unavailable", "local-demo"].includes(nextHealth.hindsight?.status);
+    const usingLocalData = failedRequests.length > 0 || hindsightFallback;
+
+    setHealth({
+      ...nextHealth,
+      backend: {
+        ...nextHealth.backend,
+        status: healthResult.status === "fulfilled" ? nextHealth.backend.status || "online" : "local-demo",
+      },
+    });
+    setOverview(nextOverview);
+    setLocalGraph(nextGraph);
+    setGraph((current) => current.source === "github" ? current : nextGraph);
+    setServiceMode(usingLocalData ? "local" : "live");
+    setConnectionMessage(
+      failedRequests.length
+        ? `Local Demo Mode is active. ${failedRequests[0]}`
+        : nextHealth.hindsight?.status === "unavailable"
+          ? "Local Demo Mode is active for memory search because Hindsight is unreachable."
+          : nextHealth.hindsight?.status === "demo"
+            ? "Local Demo Mode is active. Synthetic memory stays separate from production Hindsight."
+            : "",
+    );
   }, [apiRequest]);
 
   useEffect(() => {
-    refreshBackend();
-    const timer = setInterval(refreshBackend, 30_000);
+    refreshBackend(true);
+    const timer = setInterval(() => refreshBackend(false), 30_000);
     return () => clearInterval(timer);
   }, [refreshBackend]);
 
@@ -282,22 +281,40 @@ export default function SentinelOpsShell() {
     setActiveSection("code");
   }
 
+  function onRepositoryScan(scan, context) {
+    if (!scan || !context) {
+      setRepositoryContext(null);
+      setGraph(localGraph);
+      setSelectedNode(null);
+      setNodeDrawerOpen(false);
+      return;
+    }
+    const nextGraph = normalizeGraph(scan, localGraph);
+    setGraph({ ...nextGraph, source: "github", repo: context.repo, repo_url: context.repo_url, branch: context.branch });
+    setRepositoryContext(context);
+    setSelectedNode(null);
+    setNodeDrawerOpen(false);
+  }
+
+  function selectArchitectureNode(node) {
+    setSelectedNode(node);
+    setNodeDrawerOpen(false);
+    setNodeAnswer("");
+  }
+
+  function openSelectedPlayground(node) {
+    if (node) selectArchitectureNode(node);
+    setActiveSection("playground");
+  }
+
   const sections = {
     overview: <SentinelDashboard overview={overview} health={health} graph={graph} selected={selectedNode} relatedIds={relatedNodeIds} onSelect={selectNode} onNavigate={setActiveSection} onStartDemo={() => startDemo("INC-1042")} />,
     investigation: <InvestigationPanel key={`${incident?.id || "manual"}-${incident?.logs || ""}`} apiRequest={apiRequest} graph={graph} selected={selectedNode} onSelect={selectNode} incident={incident} onIncidentChange={setIncident} />,
     history: <HistoryMemoryPanel apiRequest={apiRequest} initialIncident={incident?.id || "INC-1042"} graph={graph} onSelect={selectNode} />,
     memory: <HistoryMemoryPanel apiRequest={apiRequest} initialIncident={incident?.id || "INC-1042"} mode="memory" graph={graph} onSelect={selectNode} />,
-    code: <CodeIntelligencePanel apiRequest={apiRequest} graph={graph} selected={selectedNode} onSelect={selectNode} onOpenPlayground={() => setActiveSection("playground")} initialQuery={commandSearch} repoScanBase={API_ORIGIN} onQueue={(item) => setQueue((current) => [...current, item])} />,
-    playground: <CodePlaygroundPanel apiRequest={apiRequest} graph={graph} selected={selectedNode} onSelect={selectNode} onQueue={(item) => setQueue((current) => [...current, item])} />,
-    architecture: (
-      <div className="space-y-4">
-        <header><p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#6B91C9]">Live architecture</p><h1 className="mt-1 text-2xl font-semibold tracking-[-0.04em] text-[#F3F5F8]">System dependency graph</h1><p className="mt-1 text-xs text-[#A2AAB6]">Select a component to inspect dependents and open contextual questions.</p></header>
-        <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_300px]">
-          <div className="h-[min(68vh,720px)] min-h-[420px] overflow-hidden rounded-xl border border-white/[0.07] bg-[#202630]"><ThreeGraphCanvas nodes={graph.nodes} edges={graph.edges} selected={selectedNode} onSelect={selectNode} relatedIds={relatedNodeIds} /></div>
-          <aside className="rounded-xl border border-white/[0.07] bg-[#202630] p-4"><h2 className="text-xs font-semibold text-[#F3F5F8]">Semantic legend</h2><div className="mt-3 space-y-2">{[["#6B91C9", "Modified file"], ["#D66D72", "Syntax error"], ["#D5A65B", "Potential issue / blast radius"], ["#9B7EDE", "Under investigation"], ["#55A889", "Successfully validated"], ["#6B7280", "Unchanged component"]].map(([color, label]) => <p key={label} className="flex items-center gap-2 text-[10px] text-[#A2AAB6]"><i className="size-2 rounded-full" style={{ backgroundColor: color }} />{label}</p>)}</div><div className="mt-5 border-t border-white/[0.07] pt-4"><p className="text-[9px] uppercase tracking-[0.14em] text-[#6B7280]">Selected component</p><p className="mt-2 break-all font-mono text-[11px] text-[#D8DEE8]">{selectedNode?.path || "Select a node in the graph"}</p><p className="mt-2 text-[10px] text-[#A2AAB6]">Upstream: {nodeNeighbors.upstream.join(", ") || "—"}</p><p className="mt-1 text-[10px] text-[#A2AAB6]">Downstream: {nodeNeighbors.downstream.join(", ") || "—"}</p></div></aside>
-        </div>
-      </div>
-    ),
+    code: <CodeIntelligencePanel apiRequest={apiRequest} graph={graph} selected={selectedNode} onSelect={selectNode} onOpenPlayground={() => setActiveSection("playground")} initialQuery={commandSearch} />,
+    playground: <CodePlaygroundPanel apiRequest={apiRequest} graph={graph} repositoryContext={repositoryContext} selected={selectedNode} onSelect={selectNode} onQueue={(item) => setQueue((current) => [...current, item])} />,
+    architecture: <ArchitecturePanel graph={graph} selected={selectedNode} relatedIds={relatedNodeIds} onSelect={selectArchitectureNode} onOpenPlayground={openSelectedPlayground} />,
     legacy: <LegacyIncidentWorkspace />,
   };
 
@@ -318,6 +335,7 @@ export default function SentinelOpsShell() {
 
       <main className="mx-auto max-w-[1600px] px-4 py-5 lg:px-7 lg:py-7">
         {connectionMessage && <div role="status" className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-[#D5A65B]/25 bg-[#D5A65B]/[0.05] px-3 py-2.5 text-[10px] leading-5 text-[#D5A65B]"><span>{connectionMessage}</span><button aria-label="Dismiss service message" onClick={() => setConnectionMessage("")}><X size={13} /></button></div>}
+        {["overview", "code", "architecture"].includes(activeSection) && <RepositoryScannerBar apiRequest={apiRequest} backendConfigured={Boolean(API_ORIGIN)} onScanComplete={onRepositoryScan} repositoryContext={repositoryContext} />}
         <Suspense fallback={<div className="grid min-h-64 place-items-center text-xs text-[#6B7280]">Loading workspace…</div>}>
           {sections[activeSection] || sections.overview}
         </Suspense>

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { GitBranch, Search, TriangleAlert } from "lucide-react";
 import ThreeGraphCanvas from "./LazyGraphCanvas.jsx";
-import RepositoryWorkspace from "./RepositoryWorkspace.jsx";
+import { fetchGithubSource } from "../lib/githubScanner.js";
 
 const MonacoEditor = lazy(() => import("@monaco-editor/react"));
 
@@ -111,7 +111,7 @@ const FALLBACK_SOURCE = {
   "frontend/src/components/3DGraphCanvas.jsx": 'export function ArchitectureNode({ name }) {\n  return <span>{name}</span>;\n}\n',
 };
 
-export function CodeIntelligencePanel({ apiRequest, graph, selected, onSelect, onOpenPlayground, initialQuery = "", repoScanBase, onQueue }) {
+export function CodeIntelligencePanel({ apiRequest, graph, selected, onSelect, onOpenPlayground, initialQuery = "" }) {
   const [query, setQuery] = useState(initialQuery);
   const [matches, setMatches] = useState([]);
   const [busy, setBusy] = useState(false);
@@ -132,6 +132,20 @@ export function CodeIntelligencePanel({ apiRequest, graph, selected, onSelect, o
       }
       setBusy(true);
       try {
+        if (graph.source === "github") {
+          const needle = query.toLowerCase();
+          const fileMatches = graph.files
+            .filter((file) => file.path.toLowerCase().includes(needle) || file.imports.some((item) => item.toLowerCase().includes(needle)))
+            .map((file) => ({ kind: "file", ...file }));
+          const symbolMatches = graph.symbols
+            .filter((symbol) => symbol.name.toLowerCase().includes(needle) || symbol.file.toLowerCase().includes(needle))
+            .map((symbol) => ({ kind: symbol.kind, ...symbol }));
+          if (active) {
+            setMatches([...fileMatches, ...symbolMatches].slice(0, 100));
+            setSearchError("");
+          }
+          return;
+        }
         const result = await apiRequest(`/api/codebase/search?q=${encodeURIComponent(query)}`);
         if (active) setMatches(result.matches || []);
         if (active) setSearchError("");
@@ -154,7 +168,7 @@ export function CodeIntelligencePanel({ apiRequest, graph, selected, onSelect, o
       active = false;
       clearTimeout(timer);
     };
-  }, [apiRequest, graph.files, graph.symbols, query]);
+  }, [apiRequest, graph.files, graph.source, graph.symbols, query]);
 
   function selectMatch(match) {
     const file = match.file || match.path;
@@ -169,12 +183,6 @@ export function CodeIntelligencePanel({ apiRequest, graph, selected, onSelect, o
         <h1 className="mt-1 text-2xl font-semibold tracking-[-0.04em] text-[#F3F5F8]">Search the dependency graph</h1>
         <p className="mt-1 text-xs text-[#A2AAB6]">Files, functions, classes and imports share one indexed view.</p>
       </header>
-      <details className="overflow-hidden rounded-xl border border-white/[0.07] bg-[#202630]">
-        <summary className="cursor-pointer px-4 py-3 text-[11px] font-medium text-[#F3F5F8]">Scan a GitHub repository</summary>
-        <div className="border-t border-white/[0.07]">
-          <RepositoryWorkspace apiBase={repoScanBase} onQueue={onQueue} />
-        </div>
-      </details>
       <div className="grid gap-3 xl:grid-cols-[minmax(290px,0.8fr)_minmax(0,1.2fr)]">
         <section className="rounded-xl border border-white/[0.07] bg-[#202630] p-4">
           <div className="relative">
@@ -217,7 +225,7 @@ export function CodeIntelligencePanel({ apiRequest, graph, selected, onSelect, o
   );
 }
 
-export function CodePlaygroundPanel({ apiRequest, graph, selected, onSelect, onQueue }) {
+export function CodePlaygroundPanel({ apiRequest, graph, repositoryContext, selected, onSelect, onQueue }) {
   const [filePath, setFilePath] = useState(selected?.path || graph.files[0]?.path || graph.nodes[0]?.path || "");
   const [original, setOriginal] = useState("");
   const [edited, setEdited] = useState("");
@@ -236,7 +244,12 @@ export function CodePlaygroundPanel({ apiRequest, graph, selected, onSelect, onQ
   useEffect(() => {
     let active = true;
     if (!filePath) return undefined;
-    apiRequest(`/api/codebase/source?path=${encodeURIComponent(filePath)}`)
+    const sourceRequest = graph.source === "github"
+      ? graph.sources?.[filePath] !== undefined
+        ? Promise.resolve({ content: graph.sources[filePath] })
+        : fetchGithubSource(repositoryContext, filePath).then((content) => ({ content }))
+      : apiRequest(`/api/codebase/source?path=${encodeURIComponent(filePath)}`);
+    sourceRequest
       .then((result) => {
         if (!active) return;
         const content = result.content || "";
@@ -252,10 +265,10 @@ export function CodePlaygroundPanel({ apiRequest, graph, selected, onSelect, onQ
         setOriginal(content);
         setEdited(content);
         setOriginalImports(importsIn(content));
-        setLoadError(`Using isolated sample source; backend file service unavailable. ${error.message}`);
+        setLoadError(`Using isolated sample source; the indexed source could not be loaded. ${error.message}`);
       });
     return () => { active = false; };
-  }, [apiRequest, filePath]);
+  }, [apiRequest, filePath, graph.source, graph.sources, repositoryContext]);
 
   const currentImports = useMemo(() => importsIn(edited), [edited]);
   const addedDeps = [...currentImports].filter((item) => !originalImports.has(item));

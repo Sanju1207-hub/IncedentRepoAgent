@@ -1,11 +1,17 @@
 import { lazy, Suspense } from "react";
+import { CanvasErrorBoundary } from "./ErrorBoundary.jsx";
+import DependencyGraph2D from "./DependencyGraph2D.jsx";
 
 const GraphCanvas = lazy(() => import("./3DGraphCanvas.jsx"));
 
 export default function LazyGraphCanvas(props) {
+  const fallback = <DependencyGraph2D {...props} />;
+
   return (
-    <Suspense fallback={<div className="grid h-full min-h-40 place-items-center text-[10px] text-[#6B7280]">Loading architecture graph…</div>}>
-      <GraphCanvas {...props} />
-    </Suspense>
+    <CanvasErrorBoundary fallback={fallback}>
+      <Suspense fallback={fallback}>
+        <GraphCanvas {...props} />
+      </Suspense>
+    </CanvasErrorBoundary>
   );
 }
