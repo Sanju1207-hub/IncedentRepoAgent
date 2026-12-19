@@ -89,3 +89,8 @@ select:focus-visible {
     transition-duration: 0.01ms !important;
   }
 }
+
+@keyframes shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}

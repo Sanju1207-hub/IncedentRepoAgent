@@ -10,6 +10,7 @@ import PostmortemView from "./components/PostmortemView.jsx";
 import SandboxTerminal from "./components/SandboxTerminal.jsx";
 import TopBar from "./components/TopBar.jsx";
 import TriagePanel from "./components/TriagePanel.jsx";
+import RepositoryWorkspace from "./components/RepositoryWorkspace.jsx";
 
 const API_BASE_URL = (import.meta.env.VITE_API_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 
@@ -39,6 +40,8 @@ export default function App() {
   const [running, setRunning] = useState(false);
   const [busy, setBusy] = useState(false);
   const [activeTab, setActiveTab] = useState("root-cause");
+  const [queue, setQueue] = useState([]);
+  const [workspaceVisible, setWorkspaceVisible] = useState(true);
   const streamRef = useRef(null);
 
   const refreshHealth = useCallback(async () => {
@@ -311,6 +314,37 @@ export default function App() {
           <TriagePanel decision={decision} forensics={forensics} scenario={scenario} />
         </div>
       </main>
+
+      {workspaceVisible && (
+        <RepositoryWorkspace
+          apiBase={API_BASE_URL}
+          diff={diff}
+          onQueue={(path) => {
+            setQueue((current) => current.includes(path) ? current : [...current, path]);
+            toast.success("Fix queued", { description: path });
+          }}
+        />
+      )}
+
+      <div className="fixed bottom-[76px] left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-zinc-700/80 bg-[#111114]/95 px-2 py-2 shadow-2xl backdrop-blur-xl">
+        <span className="hidden px-2 font-mono text-[10px] text-zinc-500 sm:block">
+          {incidentId || "repository"}
+        </span>
+        <button
+          type="button"
+          onClick={() => setWorkspaceVisible((visible) => !visible)}
+          className="h-8 rounded-md border border-zinc-800 px-3 text-[11px] text-zinc-300"
+        >
+          {workspaceVisible ? "Hide workspace" : "Repository workspace"}
+        </button>
+        <button
+          type="button"
+          onClick={() => setQueue([])}
+          className="h-8 rounded-md border border-zinc-800 px-3 font-mono text-[11px] text-zinc-300"
+        >
+          Patch queue · {queue.length}
+        </button>
+      </div>
 
       <ApprovalBar
         incidentId={incidentId}
