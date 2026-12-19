@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, Heart, Search, X } from "lucide-react";
-import ThreeGraphCanvas from "./3DGraphCanvas.jsx";
+import ThreeGraphCanvas from "./LazyGraphCanvas.jsx";
 
 const SOURCE_EXTENSIONS = [".py", ".js", ".jsx", ".ts", ".tsx"];
 

@@ -1,8 +1,8 @@
-# Patchline
+# SentinelOps
 
-Patchline is an incident workspace for the `orders-api` fixture. It streams a crash investigation, runs pytest before and after a candidate change, writes a postmortem, and waits for human approval before preparing a pull request.
+SentinelOps is an incident investigation and code intelligence workspace. It combines log classification, evidence-linked hypotheses, incident recurrence, organizational memory search, safe repository scanning, an isolated Monaco playground, and a live 3D dependency graph.
 
-The null-coupon scenario proposes a null-safe hotfix. The pricing-corruption scenario recommends a rollback. Both scenarios run in temporary copies, so the planted faults in `backend/app/demo_service.py` stay available for the next run.
+The guided incidents `INC-1042`, `INC-1043`, and `INC-1044` are synthetic sandbox records. They are never written to Hindsight. If Hindsight is not configured, memory search remains usable with clearly marked demo records.
 
 ## Requirements
 
@@ -10,43 +10,50 @@ The null-coupon scenario proposes a null-safe hotfix. The pricing-corruption sce
 - Node.js 20.19 or newer
 - Git on `PATH`
 
-## Run on Windows
+## Run locally on Windows
 
 Terminal 1, backend:
 
 ```powershell
-Set-Location C:\Users\msanj\OneDrive\Desktop\patchline\backend
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-Copy-Item .env.example .env
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+Set-Location C:\Users\HP\IncedentRepoAgent
+py -3.14 -m venv backend\.venv
+.\backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+Copy-Item backend\.env.example backend\.env
+.\backend\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --reload --host 127.0.0.1 --port 8000
 ```
 
 Terminal 2, frontend:
 
 ```powershell
-Set-Location C:\Users\msanj\OneDrive\Desktop\patchline\frontend
-npm install
-npm run dev -- --host 127.0.0.1
+Set-Location C:\Users\HP\IncedentRepoAgent\frontend
+npm.cmd install
+npm.cmd run dev -- --host 127.0.0.1
 ```
 
 Open `http://localhost:5173`.
 
-For deployment, set the frontend `VITE_API_URL` environment variable to the backend API origin.
+The Vite development server proxies `/api` to `http://127.0.0.1:8000`. For deployment, set `VITE_API_URL` to the backend origin in Vercel. API calls use same-origin `/api` when the variable is omitted.
 
-Local analysis works without credentials. Add `GEMINI_API_KEY` to `backend/.env` and enable Gemini in the header to use Gemini 2.5 Flash. A Gemini request without a key returns an error that points to that file.
+## Optional integrations
 
-Without both `GITHUB_TOKEN` and `GITHUB_REPO`, approval saves the verified patch under `incidents/` and does not contact GitHub. With both configured, approval creates a branch and pull request. Patchline never merges a pull request.
+- `GROQ_API_KEY`: enables Llama 3.3 70B Versatile for incident analysis. Sending pasted logs to Groq requires opting in from the Investigation view.
+- `HINDSIGHT_URL` and `HINDSIGHT_API_KEY`: connect the backend to Hindsight. Without it, search uses isolated synthetic examples and reports demo mode.
+- `GEMINI_API_KEY`: keeps the existing fixture workflow's Gemini provider available when Groq is not configured.
+- `GITHUB_TOKEN` and `GITHUB_REPO`: used only by the legacy verified-patch approval workflow. Repository scanning accepts a GitHub URL and optional read-only token; it does not accept a local filesystem path.
+- `FRONTEND_ORIGINS`: comma-separated allowed browser origins. Defaults include the deployed Vercel frontend and local Vite URLs.
+
+The legacy fixture workflow still runs tests in temporary copies and requires human approval before creating a pull request. SentinelOps never merges a pull request automatically.
+
+The playground validates Python with `ast` and JavaScript/TypeScript with a conservative delimiter check. JSX/TSX syntax validation is explicitly reported as unsupported rather than being presented as a verified result.
 
 ## Checks
 
 ```powershell
-Set-Location C:\Users\msanj\OneDrive\Desktop\patchline\backend
-python -m py_compile app\__init__.py app\agent.py app\config.py app\demo_service.py app\github_client.py app\main.py app\models.py app\test_demo_service.py app\test_github_client.py app\test_verifier.py app\verifier.py
-python -m pytest -v
+Set-Location C:\Users\HP\IncedentRepoAgent
+.\backend\.venv\Scripts\python.exe -m pytest backend\app -v
 ```
 
 ```powershell
-Set-Location C:\Users\msanj\OneDrive\Desktop\patchline\frontend
-npm run build
+Set-Location C:\Users\HP\IncedentRepoAgent\frontend
+npm.cmd run build
 ```

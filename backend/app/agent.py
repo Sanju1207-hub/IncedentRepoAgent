@@ -1,6 +1,7 @@
 import json
 import os
 
+import httpx
 from google import genai
 from google.genai.errors import APIError
 from google.genai import types
@@ -68,6 +69,49 @@ def analyze_incident(
 ) -> TriageDecision:
     if not use_gemini:
         return _local_decision(scenario, forensics)
+
+    groq_key = os.getenv("GROQ_API_KEY")
+    if groq_key:
+        prompt = (
+            "Analyze this deterministic orders-api fixture. Return one JSON object with "
+            "root_cause, culprit_commit, risk_level, blast_radius_score, strategy, "
+            "explanation, fixed_code, regression_test. Do not invent a commit hash. "
+            "For pricing-corruption choose ROLLBACK and score >= 80. For a null-coupon "
+            "AttributeError choose HOTFIX and null-safe normalization. "
+            f"Scenario: {scenario}. Forensics: {forensics.model_dump_json()}."
+        )
+        try:
+            response = httpx.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {groq_key}"},
+                json={
+                    "model": "llama-3.3-70b-versatile",
+                    "messages": [
+                        {"role": "system", "content": "Return strict JSON only."},
+                        {"role": "user", "content": prompt},
+                    ],
+                    "response_format": {"type": "json_object"},
+                    "temperature": 0.1,
+                },
+                timeout=35,
+            )
+            response.raise_for_status()
+            content = response.json()["choices"][0]["message"]["content"]
+        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as error:
+            raise AgentError(f"Groq analysis failed: {error}") from error
+        if not content:
+            raise AgentResponseError("Groq returned an empty analysis response.")
+        try:
+            decision = TriageDecision.model_validate_json(content)
+        except (ValidationError, json.JSONDecodeError) as error:
+            raise AgentResponseError("Groq returned JSON that did not match the triage schema.") from error
+        if decision.culprit_commit != forensics.culprit_commit:
+            decision = decision.model_copy(update={"culprit_commit": forensics.culprit_commit})
+        if scenario == "rollback" and (decision.strategy != "ROLLBACK" or decision.blast_radius_score < 80):
+            raise AgentResponseError("Groq did not return the required high-blast-radius rollback.")
+        if scenario == "hotfix" and (decision.strategy != "HOTFIX" or not decision.fixed_code.strip()):
+            raise AgentResponseError("Groq did not return the required null-safe hotfix.")
+        return decision
 
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:

@@ -1,13 +1,13 @@
 @import "tailwindcss";
 
 @theme {
-  --color-canvas: #0a0a0b;
-  --color-panel: #111113;
-  --color-raised: #18181b;
-  --color-border: #27272a;
-  --color-label: #8a8f98;
-  --font-sans: "Segoe UI", "Inter", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "Cascadia Code", "Consolas", ui-monospace, monospace;
+  --color-canvas: #171a21;
+  --color-panel: #202630;
+  --color-raised: #252c37;
+  --color-border: rgba(255, 255, 255, 0.07);
+  --color-label: #a2aab6;
+  --font-sans: "Inter", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", ui-monospace, monospace;
   --radius-sm: 0.375rem;
   --radius-md: 0.5rem;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
@@ -18,11 +18,11 @@
   font-family: var(--font-sans);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
-  background: #0a0a0b;
-  color: #f4f4f5;
+  background: #171a21;
+  color: #f3f5f8;
   font-feature-settings: "tnum";
   font-variant-numeric: tabular-nums;
-  caret-color: #d4d4d8;
+  caret-color: #f3f5f8;
 }
 
 * {
@@ -32,7 +32,7 @@
 html {
   min-width: 320px;
   min-height: 100%;
-  scrollbar-color: #3f3f46 #111113;
+  scrollbar-color: #515966 #202630;
   scrollbar-width: thin;
 }
 
@@ -51,13 +51,13 @@ a {
 button:focus-visible,
 a:focus-visible,
 select:focus-visible {
-  outline: 2px solid #a1a1aa;
+  outline: 2px solid #6b91c9;
   outline-offset: 2px;
 }
 
 ::selection {
-  color: #fafafa;
-  background: #3f3f46;
+  color: #f3f5f8;
+  background: #354256;
 }
 
 ::-webkit-scrollbar {
@@ -66,17 +66,17 @@ select:focus-visible {
 }
 
 ::-webkit-scrollbar-track {
-  background: #111113;
+  background: #202630;
 }
 
 ::-webkit-scrollbar-thumb {
-  border: 1px solid #111113;
+  border: 1px solid #202630;
   border-radius: 6px;
-  background: #3f3f46;
+  background: #515966;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #52525b;
+  background: #6b7280;
 }
 
 @media (prefers-reduced-motion: reduce) {

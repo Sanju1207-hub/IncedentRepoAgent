@@ -1,4 +1,4 @@
-# Product
+# SentinelOps
 
 <!-- impeccable:product-schema 1 -->
 
@@ -12,42 +12,45 @@ Python, FastAPI, React, Vite, and Tailwind CSS v4.
 
 ## Users
 
-Backend engineers investigating production crashes in a GitHub repository.
+On-call engineers, backend developers, and reliability teams investigating service incidents.
 
 ## Product Purpose
 
-Patchline traces a crash to repository history, runs pytest against a proposed repair, and prepares a pull request for human approval.
+SentinelOps connects incident evidence, organizational memory, code dependencies, and verified remediation in one investigation workspace.
 
 ## Positioning
 
-The workflow links crash forensics, test verification, and pull request approval in one incident workspace.
+An evidence-led incident intelligence workbench with an interactive codebase graph and explicit operator-controlled action lifecycle.
 
 ## Operating Context
 
-Engineers use the incident workspace while investigating an `orders-api` fixture. It offers a null-coupon crash and a pricing-corruption rollback scenario.
+Engineers analyze pasted logs or synthetic guided scenarios, compare prior incidents, inspect indexed code, and test edits in an isolated in-memory playground.
 
 ## Capabilities and Constraints
 
-- Stream incident analysis over server-sent events.
-- Run the fixture test suite before and after a proposed change.
-- Require human approval before preparing or opening a pull request.
-- Never merge a pull request automatically.
-- Use local analysis when no Gemini key is configured; require `backend/.env` for Gemini requests.
-- Use local Git mode when GitHub credentials or a repository are not configured.
-- The fixture data is synthetic and must not be presented as production telemetry.
+- Classify logs into database, network, application, authentication, performance, unknown, and ambiguous categories.
+- Separate possible root causes from verified facts and preserve citations to input log lines.
+- Track recommendations through Suggested, Attempted, Successful, and Verified states.
+- Keep synthetic `INC-1042` through `INC-1044` data isolated from production Hindsight writes.
+- Use Hindsight when configured and clearly labeled synthetic memory when unavailable.
+- Require explicit operator opt-in before sending pasted logs to Groq.
+- Scan GitHub repositories only through validated GitHub URLs and constrained source file handling.
+- Never execute playground code or overwrite indexed source.
+- Require human approval before preparing a pull request; never merge automatically.
 - Preserve Windows 10/11 and Windows PowerShell 5.1 compatibility.
 
 ## Brand Commitments
 
-The product is named Patchline. Use concise engineering labels, no emoji, and a matte zinc interface with red, green, and amber reserved for incident status.
+The product is named SentinelOps. Use concise engineering language, graphite surfaces, restrained semantic colors, and readable evidence labels.
 
 ## Evidence on Hand
 
-The product brief specifies two deterministic incident fixtures and their expected verification outcomes. No live repository credentials, production incident data, or GitHub repository are supplied.
+The project includes the existing deterministic `orders-api` fixtures and three new synthetic incident records. Hindsight and Groq remain optional integrations and must report their configured or fallback state accurately.
 
 ## Product Principles
 
-- Show the evidence behind every recommendation.
-- Verify changes with the repository's tests.
-- Keep human approval between analysis and pull request creation.
-- Make local mode usable without external credentials.
+- Show the evidence behind every hypothesis.
+- Distinguish observed facts from inferred causes.
+- Make synthetic data visibly synthetic and isolated.
+- Keep source edits in memory until a human chooses what to do next.
+- Surface integration failures and provide usable, labeled demo fallbacks.

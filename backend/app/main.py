@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -8,7 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 from uuid import uuid4
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -38,18 +39,29 @@ from app.models import (
     VerificationResult,
 )
 from app.verifier import VerificationError, verify_scenario
+from app.sentinel import router as sentinel_router
+from app.sentinel_models import RepositoryScanRequest
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("patchline")
 
 app = FastAPI(title="Patchline", version="1.0.0")
+allowed_origins = [
+    origin.strip()
+    for origin in os.getenv(
+        "FRONTEND_ORIGINS",
+        "https://incedent-repo-agent-2iu9.vercel.app,http://localhost:5173,http://127.0.0.1:5173",
+    ).split(",")
+    if origin.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=allowed_origins,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(sentinel_router)
 
 
 @dataclass
@@ -280,11 +292,14 @@ async def _run_pipeline(runtime: IncidentRuntime) -> None:
 @app.get("/api/health")
 async def health() -> dict[str, object]:
     github_ready = bool(os.getenv("GITHUB_TOKEN") and os.getenv("GITHUB_REPO"))
+    groq_ready = bool(os.getenv("GROQ_API_KEY"))
+    gemini_ready = bool(os.getenv("GEMINI_API_KEY"))
     return {
         "status": "online",
         "service": "orders-api",
-        "analysis_mode": "Gemini" if os.getenv("GEMINI_API_KEY") else "Local",
-        "gemini_configured": bool(os.getenv("GEMINI_API_KEY")),
+        "analysis_mode": "Groq Llama 3.3 70B" if groq_ready else "Gemini" if gemini_ready else "Local",
+        "groq_configured": groq_ready,
+        "gemini_configured": gemini_ready,
         "github_configured": github_ready,
     }
 
@@ -292,10 +307,10 @@ async def health() -> dict[str, object]:
 @app.post("/api/incidents/trigger")
 async def trigger_incident(request: IncidentTrigger) -> dict[str, str]:
     global next_incident_number
-    if request.use_gemini and not os.getenv("GEMINI_API_KEY"):
+    if request.use_gemini and not (os.getenv("GROQ_API_KEY") or os.getenv("GEMINI_API_KEY")):
         raise HTTPException(
             status_code=400,
-            detail="GEMINI_API_KEY is missing. Add it to backend/.env and restart the API.",
+            detail="Configure GROQ_API_KEY or GEMINI_API_KEY in backend/.env and restart the API.",
         )
 
     incident_id = f"INC-{next_incident_number:03d}"
@@ -375,12 +390,16 @@ async def discard_incident(incident_id: str) -> dict[str, str]:
 
 def _repo_url(repo: str) -> str:
     value = repo.strip()
-    if value.startswith("https://") or value.startswith("git://"):
+    if value.lower().startswith("https://"):
         parsed = urlparse(value)
         if parsed.scheme == "https" and parsed.netloc.lower() == "github.com":
-            return value
-    if re.fullmatch(r"[\w.-]+/[\w.-]+", value):
-        return f"https://github.com/{value}.git"
+            path = re.sub(r"\.git$", "", parsed.path.strip("/"), flags=re.IGNORECASE)
+            parts = path.split("/")
+            if len(parts) == 2 and all(re.fullmatch(r"[A-Za-z0-9_.-]+", part) and part not in {".", ".."} for part in parts):
+                return f"https://github.com/{quote(parts[0])}/{quote(parts[1])}.git"
+    parts = re.sub(r"\.git$", "", value.strip("/"), flags=re.IGNORECASE).split("/")
+    if len(parts) == 2 and all(re.fullmatch(r"[A-Za-z0-9_.-]+", part) and part not in {".", ".."} for part in parts):
+        return f"https://github.com/{quote(parts[0])}/{quote(parts[1])}.git"
     raise HTTPException(status_code=400, detail="Enter a GitHub URL or owner/repository.")
 
 
@@ -398,19 +417,22 @@ def _safe_source_files(root: Path) -> list[Path]:
 
 
 @app.post("/api/scan-repo")
-async def scan_repo(payload: dict[str, object]) -> dict[str, object]:
-    repo = str(payload.get("repo", "")).strip()
-    branch = str(payload.get("branch", "")).strip()
-    token = str(payload.get("token", "")).strip()
+async def scan_repo(payload: RepositoryScanRequest) -> dict[str, object]:
+    repo = payload.repo.strip()
+    branch = payload.branch.strip()
+    token = (payload.token or "").strip()
     url = _repo_url(repo)
     scan_id = f"SCAN-{uuid4().hex[:8].upper()}"
 
     temp_dir = Path(tempfile.mkdtemp(prefix="patchline-scan-"))
     try:
         clone_url = url
+        clone_env = os.environ.copy()
         if token:
-            parsed = urlparse(url)
-            clone_url = f"https://{token}@{parsed.netloc}{parsed.path}"
+            authorization = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
+            clone_env["GIT_CONFIG_COUNT"] = "1"
+            clone_env["GIT_CONFIG_KEY_0"] = "http.https://github.com/.extraheader"
+            clone_env["GIT_CONFIG_VALUE_0"] = f"AUTHORIZATION: basic {authorization}"
         command = ["git", "clone", "--depth", "1"]
         if branch:
             command.extend(["--branch", branch])
@@ -421,6 +443,7 @@ async def scan_repo(payload: dict[str, object]) -> dict[str, object]:
             capture_output=True,
             text=True,
             timeout=90,
+            env=clone_env,
         )
         if result.returncode != 0:
             detail = result.stderr.strip().splitlines()[-1] if result.stderr.strip() else "Clone failed."

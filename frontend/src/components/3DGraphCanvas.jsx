@@ -1,49 +1,141 @@
-import { Canvas } from "@react-three/fiber";
-import { Line, OrbitControls } from "@react-three/drei";
-import { useMemo, useState } from "react";
+import { Canvas, useFrame } from "@react-three/fiber";
+import { Html, Line, OrbitControls } from "@react-three/drei";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 
-function Planet({ node, index, selected, onSelect }) {
-  const position = useMemo(() => {
-    const angle = (index / 12) * Math.PI * 2;
-    const ring = 2.2 + (index % 3) * 1.15;
-    return [Math.cos(angle) * ring, (index % 4 - 1.5) * 0.55, Math.sin(angle) * ring];
-  }, [index]);
-  const color = node.status === "culprit" ? "#EF4444" : node.status === "affected" ? "#F97316" : "#71717A";
-  const radius = 0.16 + node.weight * 0.0028;
+const SEMANTIC_COLORS = {
+  modified: "#6B91C9",
+  error: "#D66D72",
+  issue: "#D5A65B",
+  investigating: "#9B7EDE",
+  validated: "#55A889",
+  unchanged: "#6B7280",
+};
+
+function nodeColor(node) {
+  if (node.syntax_errors || node.status === "error") return SEMANTIC_COLORS.error;
+  if (node.status === "modified") return SEMANTIC_COLORS.modified;
+  if (node.status === "culprit" || node.status === "affected" || node.status === "issue") return SEMANTIC_COLORS.issue;
+  if (node.status === "investigating") return SEMANTIC_COLORS.investigating;
+  if (node.status === "validated" || node.status === "healthy") return SEMANTIC_COLORS.validated;
+  return SEMANTIC_COLORS.unchanged;
+}
+
+function nodePosition(index) {
+  const angle = index * 2.399963229728653;
+  const ring = 1.1 + Math.sqrt(index + 1) * 0.92;
+  return [Math.cos(angle) * ring, Math.sin(index * 0.73) * 0.9, Math.sin(angle) * ring];
+}
+
+function Planet({ node, index, selected, dimmed, onSelect }) {
+  const [hovered, setHovered] = useState(false);
+  const position = useMemo(() => nodePosition(index), [index]);
+  const radius = 0.16 + Math.min(node.weight || node.loc || 20, 100) * 0.0028;
+  const color = nodeColor(node);
+  const opacity = dimmed ? 0.13 : 1;
 
   return (
-    <group position={position} onClick={(event) => { event.stopPropagation(); onSelect(node); }}>
+    <group
+      position={position}
+      onClick={(event) => { event.stopPropagation(); onSelect?.(node); }}
+      onPointerOver={(event) => { event.stopPropagation(); setHovered(true); document.body.style.cursor = "pointer"; }}
+      onPointerOut={() => { setHovered(false); document.body.style.cursor = "auto"; }}
+    >
       <mesh>
         <sphereGeometry args={[selected ? radius * 1.18 : radius, 24, 24]} />
-        <meshStandardMaterial color={color} roughness={0.72} metalness={0.12} />
+        <meshStandardMaterial color={color} roughness={0.72} metalness={0.12} transparent opacity={opacity} />
       </mesh>
       {selected && (
         <mesh rotation={[Math.PI / 2, 0, 0]}>
           <torusGeometry args={[radius * 1.7, 0.008, 8, 32]} />
-          <meshBasicMaterial color="#FAFAFA" transparent opacity={0.55} />
+          <meshBasicMaterial color="#F3F5F8" transparent opacity={0.72} />
         </mesh>
+      )}
+      {hovered && (
+        <Html center distanceFactor={10} style={{ pointerEvents: "none" }}>
+          <div className="whitespace-nowrap rounded border border-white/10 bg-[#202630] px-2 py-1 text-[10px] text-[#F3F5F8] shadow-xl">
+            <span className="font-mono">{node.path || node.name}</span>
+            <span className="ml-2 text-[#A2AAB6]">{node.symbols ?? node.impact ?? 0}{node.symbols !== undefined ? " symbols" : "% impact"}</span>
+          </div>
+        </Html>
       )}
     </group>
   );
 }
 
-export default function ThreeGraphCanvas({ nodes = [], edges = [], selected, onSelect }) {
-  const [fallback] = useState(() => typeof WebGLRenderingContext === "undefined");
-  const positions = useMemo(() => {
-    const map = {};
-    nodes.forEach((node, index) => {
-      const angle = (index / 12) * Math.PI * 2;
-      const ring = 2.2 + (index % 3) * 1.15;
-      map[node.id] = [Math.cos(angle) * ring, (index % 4 - 1.5) * 0.55, Math.sin(angle) * ring];
-    });
-    return map;
-  }, [nodes]);
+function CameraFocus({ controls, position }) {
+  useFrame(({ camera: activeCamera }, delta) => {
+    if (!position || !controls.current) return;
+    const target = new THREE.Vector3(...position);
+    const destination = target.clone().add(new THREE.Vector3(3.2, 2.4, 4.2));
+    const amount = 1 - Math.exp(-delta * 2.5);
+    activeCamera.position.lerp(destination, amount);
+    controls.current.target.lerp(target, amount);
+    controls.current.update();
+  });
+  return null;
+}
+
+function DependencyPulse({ start, end, index, active }) {
+  const marker = useRef(null);
+  const [startPoint, endPoint] = useMemo(
+    () => [new THREE.Vector3(...start), new THREE.Vector3(...end)],
+    [start, end],
+  );
+  useFrame(({ clock }) => {
+    if (!marker.current || !active) return;
+    const progress = (clock.elapsedTime * 0.32 + index * 0.17) % 1;
+    marker.current.position.lerpVectors(startPoint, endPoint, progress);
+  });
+  if (!active) return null;
+  return (
+    <mesh ref={marker}>
+      <sphereGeometry args={[0.035, 8, 8]} />
+      <meshBasicMaterial color={SEMANTIC_COLORS.modified} />
+    </mesh>
+  );
+}
+
+export default function ThreeGraphCanvas({
+  nodes = [],
+  edges = [],
+  selected,
+  onSelect,
+  relatedIds,
+}) {
+  const controls = useRef(null);
+  const positions = useMemo(
+    () => Object.fromEntries(nodes.map((node, index) => [node.id, nodePosition(index)])),
+    [nodes],
+  );
+  const selectedPosition = selected ? positions[selected.id] : null;
+  const related = selectedPosition && relatedIds ? new Set(relatedIds) : null;
+  const [fallback, setFallback] = useState(() => (
+    typeof WebGLRenderingContext === "undefined"
+    || (typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches))
+  ));
+
+  useEffect(() => {
+    const preference = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    const update = () => setFallback(typeof WebGLRenderingContext === "undefined" || Boolean(preference?.matches));
+    update();
+    preference?.addEventListener?.("change", update);
+    return () => preference?.removeEventListener?.("change", update);
+  }, []);
 
   if (fallback) {
     return (
-      <div className="grid h-full place-items-center text-xs text-zinc-500">
-        WebGL unavailable. Showing file impact summary.
+      <div className="h-full min-h-40 overflow-auto p-3">
+        <p className="mb-2 text-[9px] text-[#6B7280]">Static graph view · reduced motion or WebGL unavailable</p>
+        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+          {nodes.slice(0, 60).map((node) => {
+            const dimmed = Boolean(selectedPosition && related && node.id !== selected?.id && !related.has(node.id));
+            return <button key={node.id} onClick={() => onSelect?.(node)} className="truncate rounded-lg border border-white/[0.06] bg-[#202630] px-2 py-2 text-left font-mono text-[9px] text-[#A2AAB6] hover:border-white/15" style={{ opacity: dimmed ? 0.3 : 1 }}>
+              <i className="mr-1.5 inline-block size-1.5 rounded-full" style={{ backgroundColor: nodeColor(node) }} />{node.path || node.name}
+            </button>;
+          })}
+        </div>
+        <p className="mt-2 text-[9px] text-[#6B7280]">{edges.length} indexed dependency threads</p>
       </div>
     );
   }
@@ -53,7 +145,7 @@ export default function ThreeGraphCanvas({ nodes = [], edges = [], selected, onS
       dpr={[1, 1.5]}
       camera={{ position: [0, 5.5, 7.5], fov: 42 }}
       gl={{ antialias: true, alpha: false, powerPreference: "high-performance" }}
-      onCreated={({ gl }) => gl.setClearColor(new THREE.Color("#09090B"))}
+      onCreated={({ gl }) => gl.setClearColor(new THREE.Color("#171A21"))}
     >
       <ambientLight intensity={1.1} />
       <directionalLight position={[4, 6, 5]} intensity={1.8} />
@@ -63,6 +155,7 @@ export default function ThreeGraphCanvas({ nodes = [], edges = [], selected, onS
           node={node}
           index={index}
           selected={selected?.id === node.id}
+          dimmed={Boolean(selectedPosition && related && node.id !== selected.id && !related.has(node.id))}
           onSelect={onSelect}
         />
       ))}
@@ -70,18 +163,22 @@ export default function ThreeGraphCanvas({ nodes = [], edges = [], selected, onS
         const start = positions[edge.source];
         const end = positions[edge.target];
         if (!start || !end) return null;
+        const emphasized = !selectedPosition || related?.has(edge.source) || related?.has(edge.target);
         return (
-          <Line
-            key={`${edge.source}-${edge.target}-${index}`}
-            points={[start, [(start[0] + end[0]) / 2, 0.7, (start[2] + end[2]) / 2], end]}
-            color="#52525B"
-            lineWidth={0.8}
-            transparent
-            opacity={0.38}
-          />
+          <group key={`${edge.source}-${edge.target}-${index}`}>
+            <Line
+              points={[start, [(start[0] + end[0]) / 2, 0.7, (start[2] + end[2]) / 2], end]}
+              color={edge.status === "added" ? SEMANTIC_COLORS.validated : edge.status === "removed" ? SEMANTIC_COLORS.error : emphasized ? SEMANTIC_COLORS.modified : SEMANTIC_COLORS.unchanged}
+              lineWidth={emphasized ? 1 : 0.5}
+              transparent
+              opacity={emphasized ? 0.45 : 0.06}
+            />
+            <DependencyPulse start={start} end={end} index={index} active={emphasized} />
+          </group>
         );
       })}
-      <OrbitControls makeDefault enableDamping dampingFactor={0.08} minDistance={4} maxDistance={13} />
+      <OrbitControls ref={controls} makeDefault enableDamping dampingFactor={0.08} minDistance={4} maxDistance={18} />
+      <CameraFocus controls={controls} position={selectedPosition} />
     </Canvas>
   );
 }

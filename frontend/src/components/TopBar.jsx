@@ -38,7 +38,7 @@ export default function TopBar({
         <span>orders-api</span>
         <span className="text-label">{serviceStatus}</span>
         <span className="text-zinc-700">/</span>
-        <span>{useGemini ? "Gemini" : "Local"}</span>
+        <span>{useGemini ? (health?.analysis_mode || "Configured model") : "Local"}</span>
       </div>
 
       <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
@@ -61,9 +61,9 @@ export default function TopBar({
             checked={useGemini}
             onChange={(event) => onGeminiChange(event.target.checked)}
             className="accent-zinc-300"
-            aria-label="Use Gemini analysis"
+            aria-label="Use configured model analysis"
           />
-          Gemini
+          Model
         </label>
 
         <Button onClick={onReset} disabled={running} aria-label="Reset fixture">
